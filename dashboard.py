@@ -2,6 +2,7 @@ from pathlib import Path
 from io import BytesIO
 from datetime import datetime, date, timedelta
 
+import duckdb
 import numpy as np
 import pandas as pd
 import streamlit as st
