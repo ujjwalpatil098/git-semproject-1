@@ -23,6 +23,7 @@ from reportlab.platypus import (
 # WattWise Advanced Modular Components
 from modules.db import (
     init_db,
+    ensure_electricity_data_table,
     add_saving_action,
     get_all_saving_actions,
     update_saving_action,
@@ -83,7 +84,14 @@ st.set_page_config(
     initial_sidebar_state="expanded",
 )
 
-DATA_FILE = Path("sample_electricity_data.csv")
+if Path("sample_electricity_data.csv").exists() and not Path("cleaned_electricity_data.csv").exists():
+    DATA_FILE = Path("sample_electricity_data.csv")
+elif Path("cleaned_electricity_data.csv").exists():
+    DATA_FILE = Path("cleaned_electricity_data.csv")
+elif Path("sample_electricity_data.csv").exists():
+    DATA_FILE = Path("sample_electricity_data.csv")
+else:
+    DATA_FILE = Path("cleaned_electricity_data.csv")
 
 st.markdown("""
 <style>
@@ -195,6 +203,7 @@ if not DATA_FILE.exists():
 
 try:
     default_df = load_data(str(DATA_FILE))
+    ensure_electricity_data_table(default_df)
 except Exception as exc:
     st.error(f"Unable to load the default dataset: {exc}")
     st.stop()

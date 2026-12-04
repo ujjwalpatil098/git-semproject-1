@@ -20,7 +20,7 @@ def get_connection(db_path: Optional[Path] = None) -> sqlite3.Connection:
     return conn
 
 
-def init_db(db_path: Optional[Path] = None) -> None:
+def init_db(db_path: Optional[Path] = None, df_source: Optional[pd.DataFrame] = None) -> None:
     """Ensure required application and authentication tables exist in the database."""
     conn = get_connection(db_path)
     try:
@@ -62,6 +62,75 @@ def init_db(db_path: Optional[Path] = None) -> None:
                 last_login TEXT
             );
             """)
+    finally:
+        conn.close()
+
+    # 3. Ensure electricity_data table exists and is populated
+    ensure_electricity_data_table(df_source=df_source, db_path=db_path)
+
+
+def ensure_electricity_data_table(
+    df_source: Optional[pd.DataFrame] = None,
+    db_path: Optional[Path] = None,
+) -> None:
+    """
+    Ensure the `electricity_data` table exists and is populated in electricity.db.
+    If the table is missing (e.g. on fresh deployments or Streamlit Cloud where
+    the large .db was not committed to git), this automatically initializes and seeds
+    the table from the active electricity dataframe or candidate CSV files.
+    """
+    target = db_path or DB_PATH
+    conn = get_connection(target)
+    try:
+        cur = conn.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='electricity_data';")
+        if cur.fetchone() is not None:
+            count = conn.execute("SELECT COUNT(*) FROM electricity_data;").fetchone()[0]
+            if count > 0:
+                return  # Table exists and already populated
+
+        seed_data = None
+        if df_source is not None and not df_source.empty:
+            seed_data = df_source.copy()
+        else:
+            for candidate in [
+                Path("cleaned_electricity_data.csv"),
+                Path("sample_electricity_data.csv"),
+                Path("git-semproject-1/sample_electricity_data.csv"),
+                Path("git-semproject-1/cleaned_electricity_data.csv"),
+            ]:
+                if candidate.exists():
+                    seed_data = pd.read_csv(candidate)
+                    break
+
+        if seed_data is None or seed_data.empty:
+            return
+
+        # Normalize schema for SQLite table
+        if "DateTime" in seed_data.columns:
+            dt_series = pd.to_datetime(seed_data["DateTime"], errors="coerce")
+        elif "Datetime" in seed_data.columns:
+            dt_series = pd.to_datetime(seed_data["Datetime"], errors="coerce")
+        elif "Date" in seed_data.columns and "Time" in seed_data.columns:
+            dt_series = pd.to_datetime(seed_data["Date"].astype(str) + " " + seed_data["Time"].astype(str), errors="coerce")
+        else:
+            dt_series = None
+
+        if dt_series is not None:
+            seed_data["Datetime"] = dt_series.dt.strftime("%Y-%m-%d %H:%M:%S")
+            seed_data["Date"] = dt_series.dt.strftime("%Y-%m-%d")
+            seed_data["Time"] = dt_series.dt.strftime("%H:%M:%S")
+            seed_data["Hour"] = dt_series.dt.hour
+
+        if "Energy_kWh" not in seed_data.columns and "Global_active_power" in seed_data.columns:
+            seed_data["Energy_kWh"] = pd.to_numeric(seed_data["Global_active_power"], errors="coerce").fillna(0.0) / 60.0
+
+        if "DateTime" in seed_data.columns:
+            seed_data = seed_data.drop(columns=["DateTime"])
+
+        with conn:
+            seed_data.to_sql("electricity_data", conn, if_exists="replace", index=False, chunksize=10000)
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_elec_datetime ON electricity_data(Datetime);")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_elec_date_hour ON electricity_data(Date, Hour);")
     finally:
         conn.close()
 
@@ -274,6 +343,9 @@ def run_readonly_query(
     upper_query = cleaned.upper()
     if re.search(r"\bUSERS\b", upper_query) or "PASSWORD_HASH" in upper_query:
         raise ValueError("Access denied: The 'users' authentication table contains protected credentials and cannot be accessed via SQL Analytics.")
+
+    init_db(db_path)
+    ensure_electricity_data_table(db_path=db_path)
 
     conn = get_connection(db_path)
     try:
